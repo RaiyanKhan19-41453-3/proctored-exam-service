@@ -23,12 +23,14 @@ public sealed class PublishResultsHandler(IAppDbContext db, ITenantContext curre
         var published = reports.Count(r => r.PublishedAt == now);
         if (published > 0)
         {
+            var publishedReports = reports.Where(r => r.PublishedAt == now).ToList();
             var payload = JsonSerializer.Serialize(new
             {
                 EventId = Guid.NewGuid(),
+                TenantId = current.TenantId,
                 ExamId = request.ExamId, PublishedCount = published,
-                CandidateIds = reports.Where(r => r.PublishedAt == now)
-                    .Select(r => r.CandidateId).Distinct().ToList()
+                CandidateIds = publishedReports.Select(r => r.CandidateId).Distinct().ToList(),
+                Scores = publishedReports.Select(r => new { r.CandidateId, Score = r.TotalScore }).ToList(),
             });
             var alreadyQueued = await db.Set<OutboxMessage>().AnyAsync(m =>
                 m.EventType == EventTypes.ResultsPublished && m.PayloadJson == payload, ct);
