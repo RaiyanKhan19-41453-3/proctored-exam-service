@@ -58,12 +58,14 @@ public sealed class CreateAssignmentHandler(IAppDbContext db, ITenantContext cur
 public sealed record AcceptConsent(Guid AssignmentId, bool Accepted, string? Ip)
     : IRequest<bool>, IRequiresTenant;
 
-public sealed class AcceptConsentHandler(IAppDbContext db) : IRequestHandler<AcceptConsent, bool>
+public sealed class AcceptConsentHandler(IAppDbContext db, ITenantContext current) : IRequestHandler<AcceptConsent, bool>
 {
     public async Task<bool> Handle(AcceptConsent request, CancellationToken ct)
     {
         var assignment = await db.Set<ExamAssignment>().FirstOrDefaultAsync(a => a.Id == request.AssignmentId, ct)
                          ?? throw new AppException("Assignment not found.", 404);
+        if (current.UserId != assignment.CandidateId)
+            throw new AppException("Not your assignment.", 403);
         if (!request.Accepted) throw new AppException("Consent is required to take this exam.", 403);
         assignment.Consent = ConsentStatus.Accepted;
         assignment.ConsentAt = DateTimeOffset.UtcNow;
@@ -78,13 +80,15 @@ public sealed record VerifyIdentity(Guid AssignmentId, byte[] Selfie)
 
 public sealed record IdentityVerificationDto(bool Verified, decimal? MatchScore, string Message);
 
-public sealed class VerifyIdentityHandler(IAppDbContext db, IObjectStorage storage, HttpClient http, IConfiguration config)
-    : IRequestHandler<VerifyIdentity, IdentityVerificationDto>
+public sealed class VerifyIdentityHandler(IAppDbContext db, ITenantContext current, IObjectStorage storage,
+    HttpClient http, IConfiguration config) : IRequestHandler<VerifyIdentity, IdentityVerificationDto>
 {
     public async Task<IdentityVerificationDto> Handle(VerifyIdentity request, CancellationToken ct)
     {
         var assignment = await db.Set<ExamAssignment>().FirstOrDefaultAsync(a => a.Id == request.AssignmentId, ct)
                          ?? throw new AppException("Assignment not found.", 404);
+        if (current.UserId != assignment.CandidateId)
+            throw new AppException("Not your assignment.", 403);
         if (assignment.IdentityPhotoKey is null)
             return new IdentityVerificationDto(false, null, "No identity photo on file; manual verification required.");
         if (!await storage.ExistsAsync(assignment.IdentityPhotoKey, ct))

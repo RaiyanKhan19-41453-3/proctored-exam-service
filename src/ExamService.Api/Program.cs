@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using CoachingPlatform.Shared;
 using ExamService.Api;
@@ -17,6 +18,8 @@ using Hangfire.Common;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Options;
 using Scalar.AspNetCore;
 using Serilog;
 using OpenTelemetry.Trace;
@@ -45,7 +48,13 @@ var connection = builder.Configuration.GetConnectionString("Default")
 
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<HttpTenantContext>();
-builder.Services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<HttpTenantContext>());
+builder.Services.AddScoped<StaticTenantContext>();
+// Requests use the JWT/header tenant; background jobs (no HttpContext) get a mutable
+// tenant context that each Hangfire job sets per tenant before doing any work.
+builder.Services.AddScoped<ITenantContext>(sp =>
+    sp.GetRequiredService<IHttpContextAccessor>().HttpContext is null
+        ? sp.GetRequiredService<StaticTenantContext>()
+        : sp.GetRequiredService<HttpTenantContext>());
 builder.Services.AddScoped<IAppDbContext>(sp => sp.GetRequiredService<AppDbContext>());
 builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(connection));
 builder.Services.AddRateLimiter(o =>
@@ -83,7 +92,8 @@ if (!string.IsNullOrWhiteSpace(otlp))
 }
 
 builder.Services.AddApplication();
-builder.Services.AddControllers();
+builder.Services.AddControllers().AddJsonOptions(o =>
+    o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddProductJwt(builder.Configuration);
 builder.Services.AddScoped<AppDbContextShim>();
 
@@ -103,7 +113,11 @@ else
         builder.Configuration["Minio:Bucket"] ?? "exam-recordings",
         builder.Configuration["Minio:PublicEndpoint"] ?? "http://localhost:9010"));
 }
+// Every HttpClient (including the result webhook's) carries the shared integration key.
 builder.Services.AddHttpClient();
+builder.Services.Configure<HttpClientFactoryOptions>(Options.DefaultName, o =>
+    o.HttpClientActions.Add(client => client.DefaultRequestHeaders.Add(
+        "X-Integration-Key", builder.Configuration["Integration:ExamKey"] ?? "dev-integration-key")));
 builder.Services.AddSingleton<IAiEvaluator, AiEvaluator>();
 builder.Services.AddSingleton<IEvidenceAnalyzer, EvidenceAnalyzer>();
 
@@ -138,18 +152,26 @@ builder.Services.AddHangfireServer();
 var app = builder.Build();
 app.UseSerilogRequestLogging();
 app.UseMiddleware<ErrorMiddleware>();
+app.UseCors("web");
 app.UseAuthentication();
 app.UseMiddleware<TenantClaimGuard>();
 app.UseMiddleware<RedisRateLimitMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
-app.UseCors("web");
 app.MapGet("/health", () => Results.Ok(new { service = "proctored-exam-service", status = "running" }));
 app.MapControllers();
 app.MapHub<ProctorHub>("/hubs/proctor").RequireAuthorization();
 app.MapOpenApi();
 app.MapScalarApiReference();
-app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = c => c.Tags.Contains("ready") });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = c => c.Tags.Contains("ready"),
+    ResponseWriter = (ctx, report) =>
+    {
+        ctx.Response.ContentType = "text/plain";
+        return ctx.Response.WriteAsync(report.Status.ToString());
+    }
+});
 
 using (var scope = app.Services.CreateScope())
 {

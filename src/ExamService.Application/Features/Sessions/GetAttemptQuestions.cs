@@ -15,7 +15,7 @@ public sealed class GetAttemptQuestionsHandler(IAppDbContext db, ITenantContext 
 {
     public async Task<IReadOnlyList<AttemptQuestionDto>> Handle(GetAttemptQuestions request, CancellationToken ct)
     {
-        await db.OwnedAsync(current, request.AttemptId, ct);
+        await db.OwnedAsync(current, request.AttemptId, ct, allowPrivileged: true);
         return await (from link in db.Set<AttemptQuestion>()
                   join q in db.Set<Question>() on link.QuestionId equals q.Id
                   where link.AttemptId == request.AttemptId

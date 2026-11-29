@@ -1,10 +1,11 @@
-using ExamService.Application.Common;
-using MediatR;
-using ExamService.Application.DTOs;
-using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
 using System.Text.Json;
-using ExamService.Domain.Entities;
+using ExamService.Application.Common;
+using ExamService.Application.DTOs;
 using ExamService.Domain.Common;
+using ExamService.Domain.Entities;
+using MediatR;
+using Microsoft.EntityFrameworkCore;
 
 namespace ExamService.Application.Features.Reports;
 
@@ -14,35 +15,75 @@ public sealed class PublishResultsHandler(IAppDbContext db, ITenantContext curre
 {
     public async Task<int> Handle(PublishResults request, CancellationToken ct)
     {
-        var reports = await db.Set<EvaluationReport>().Where(r => r.ExamId == request.ExamId).ToListAsync(ct);
-        if (!request.IncludeFlagged)
-            reports = reports.Where(r => r.Decision == ReviewDecision.Approved ||
-                                         r.Decision == ReviewDecision.Rejected).ToList();
+        // Only eligible, not-yet-claimed reports take part in this publication. They stay
+        // tracked so the claim and the outbox row commit in a single SaveChangesAsync.
+        var claims = await db.Set<EvaluationReport>()
+            .Where(r => r.ExamId == request.ExamId && r.PublishedAt == null &&
+                        (r.Decision == ReviewDecision.Approved ||
+                         (request.IncludeFlagged && r.Decision == ReviewDecision.Flagged)))
+            .OrderBy(r => r.Id)
+            .ToListAsync(ct);
+        if (claims.Count == 0) return 0;
+
         var now = DateTimeOffset.UtcNow;
-        foreach (var report in reports) report.PublishedAt ??= now;
-        var published = reports.Count(r => r.PublishedAt == now);
-        if (published > 0)
+        foreach (var report in claims) report.PublishedAt = now;
+
+        // Incremental publishes must only notify candidates claimed by *this* operation.
+        // One entry per candidate keeps PublishedCount, CandidateIds and Scores in step.
+        var scores = claims.GroupBy(r => r.CandidateId)
+            .Select(g => new { CandidateId = g.Key, Score = g.First().TotalScore })
+            .OrderBy(s => s.CandidateId)
+            .ToList();
+        var candidateIds = scores.Select(s => s.CandidateId).ToList();
+
+        var eventId = EventIdFor(current.TenantId, request.ExamId, candidateIds);
+        var payload = JsonSerializer.Serialize(new
         {
-            var publishedReports = reports.Where(r => r.PublishedAt == now).ToList();
-            var payload = JsonSerializer.Serialize(new
+            EventId = eventId,
+            TenantId = current.TenantId,
+            ExamId = request.ExamId,
+            PublishedCount = scores.Count,
+            CandidateIds = candidateIds,
+            Scores = scores,
+        });
+
+        // The deterministic id makes the outbox row idempotent. Together with the
+        // PublishedAt concurrency check it prevents duplicate rows under concurrent calls.
+        if (!await db.Set<OutboxMessage>().AnyAsync(m => m.Id == eventId, ct))
+            db.Set<OutboxMessage>().Add(new OutboxMessage(eventId)
             {
-                EventId = Guid.NewGuid(),
                 TenantId = current.TenantId,
-                ExamId = request.ExamId, PublishedCount = published,
-                CandidateIds = publishedReports.Select(r => r.CandidateId).Distinct().ToList(),
-                Scores = publishedReports.Select(r => new { r.CandidateId, Score = r.TotalScore }).ToList(),
+                EventType = EventTypes.ResultsPublished,
+                PayloadJson = payload,
+                OccurredAt = now,
             });
-            var alreadyQueued = await db.Set<OutboxMessage>().AnyAsync(m =>
-                m.EventType == EventTypes.ResultsPublished && m.PayloadJson == payload, ct);
-            if (!alreadyQueued)
-                db.Set<OutboxMessage>().Add(new OutboxMessage
-                {
-                    TenantId = current.TenantId, EventType = EventTypes.ResultsPublished,
-                    PayloadJson = payload, OccurredAt = now
-                });
+
+        try
+        {
             await db.SaveChangesAsync(ct);
         }
-        return published;
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another publish claimed one of these reports first; nothing was committed.
+            return 0;
+        }
+        catch (DbUpdateException)
+        {
+            // Another publish already inserted the same deterministic outbox row.
+            return 0;
+        }
+        return scores.Count;
+    }
+
+    /// <summary>Stable event identity for the exact set of candidates claimed by a publish.</summary>
+    private static Guid EventIdFor(Guid tenantId, Guid examId, IReadOnlyList<Guid> candidateIds)
+    {
+        var input = new byte[16 * (2 + candidateIds.Count)];
+        tenantId.TryWriteBytes(input.AsSpan(0, 16));
+        examId.TryWriteBytes(input.AsSpan(16, 16));
+        for (var i = 0; i < candidateIds.Count; i++)
+            candidateIds[i].TryWriteBytes(input.AsSpan(32 + i * 16, 16));
+        return new Guid(SHA256.HashData(input).AsSpan(0, 16));
     }
 }
 
@@ -52,8 +93,9 @@ public sealed class GetMyResultHandler(IAppDbContext db, ITenantContext current)
 {
     public async Task<ResultResponse?> Handle(GetMyResult request, CancellationToken ct)
     {
-        await db.OwnedAsync(current, request.AttemptId, ct);
-        var report = await db.Set<EvaluationReport>().FirstOrDefaultAsync(r => r.AttemptId == request.AttemptId, ct);
+        await db.OwnedAsync(current, request.AttemptId, ct, allowPrivileged: true);
+        var report = await db.Set<EvaluationReport>().AsNoTracking()
+            .FirstOrDefaultAsync(r => r.AttemptId == request.AttemptId, ct);
         if (report is null || report.PublishedAt is null) return null;
         return new ResultResponse(report.Id, report.TotalScore, report.IntegrityScore,
             report.Decision, true, report.AiSummary);

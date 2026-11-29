@@ -28,12 +28,27 @@ public sealed class StoreEvidenceHandler(IAppDbContext db, IObjectStorage storag
 {
     public async Task<Guid> Handle(StoreEvidence request, CancellationToken ct)
     {
-        var data = Convert.FromBase64String(request.Request.DataBase64);
         var attempt = await db.OwnedAsync(current, request.AttemptId, ct);
         if (attempt.Status != AttemptStatus.InProgress)
             throw new AppException("Attempt is not active.", 409);
 
         var kind = request.Request.Kind;
+        if (!Enum.IsDefined(kind)) throw new AppException("Invalid evidence kind.");
+        var encoded = request.Request.DataBase64;
+        const int maxBytes = 20 * 1024 * 1024;
+        // 4 * ceil(n/3) is the longest valid Base64 string for n bytes.
+        if (string.IsNullOrWhiteSpace(encoded) || encoded.Length > 4 * ((maxBytes + 2) / 3))
+            throw new AppException("Evidence chunk must be at most 20 MB.");
+        byte[] data;
+        try { data = Convert.FromBase64String(encoded); }
+        catch (FormatException) { throw new AppException("Invalid evidence payload."); }
+        if (data.Length == 0 || data.Length > maxBytes)
+            throw new AppException("Evidence chunk must be at most 20 MB.");
+        if (!string.IsNullOrWhiteSpace(request.Request.Checksum) &&
+            !string.Equals(request.Request.Checksum, Convert.ToHexString(SHA256.HashData(data)),
+                StringComparison.OrdinalIgnoreCase))
+            throw new AppException("Evidence checksum mismatch.");
+
         var ext = kind is EvidenceKind.Snapshot or EvidenceKind.CameraChunk or EvidenceKind.IdentitySelfie or EvidenceKind.RoomScan or EvidenceKind.ScreenChunk
             ? "jpg" : "webm";
         var key = $"{current.TenantId:N}/attempts/{attempt.Id:N}/{kind}/{Guid.NewGuid():N}.{ext}";

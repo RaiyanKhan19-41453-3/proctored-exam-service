@@ -80,6 +80,8 @@ public sealed class ReportConfig() : TenantConfig<EvaluationReport>("Reports")
         base.Configure(b);
         b.HasIndex(e => new { e.ExamId, e.Decision });
         b.HasIndex(e => e.AttemptId).IsUnique();
+        // Claim condition for publication: the UPDATE only succeeds while still unpublished.
+        b.Property(e => e.PublishedAt).IsConcurrencyToken();
     }
 }
 

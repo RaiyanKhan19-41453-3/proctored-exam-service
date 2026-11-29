@@ -74,7 +74,7 @@ public sealed class AttemptsController(IAttemptService attempts, MediatR.ISender
     [HttpPost("{id:guid}/report")]
     public async Task<IActionResult> GenerateReport([FromRoute] Guid id,
         [FromServices] IReportService reports, CancellationToken ct)
-        => Ok(new { reportId = await reports.GenerateAsync(id, ct) });
+        => Ok(new { reportId = await reports.GenerateAsync(id, false, ct) });
 
     [HttpGet("{id:guid}/questions")]
     public async Task<IActionResult> Questions([FromRoute] Guid id, CancellationToken ct)
@@ -103,7 +103,7 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
 {
     [HttpPost("generate")]
     public async Task<IActionResult> Generate([FromQuery] Guid attemptId, CancellationToken ct)
-        => Ok(new { reportId = await reports.GenerateAsync(attemptId, ct) });
+        => Ok(new { reportId = await reports.GenerateAsync(attemptId, true, ct) });
 
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] Guid examId, CancellationToken ct)
@@ -120,18 +120,25 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
     public async Task<IActionResult> Publish([FromRoute] Guid examId, [FromQuery] bool includeFlagged = false, CancellationToken ct = default)
         => Ok(new { published = await reports.PublishAsync(examId, includeFlagged, ct) });
 
+    [HttpPost("{id:guid}/review")]
+    public async Task<IActionResult> Review([FromRoute] Guid id,
+        [FromBody] ReviewReportRequest request, CancellationToken ct)
+        => Ok(new { reviewed = await reports.ReviewAsync(id, request, ct) });
+}
+
+[ApiController]
+[Route("api/reports")]
+[Authorize]
+[Produces("application/json")]
+public sealed class CandidateReportsController(IReportService reports) : ControllerBase
+{
+    // Candidate-scoped: any authenticated user may read their own published result.
     [HttpGet("attempts/{attemptId:guid}/result")]
-    [Authorize]
     public async Task<IActionResult> MyResult([FromRoute] Guid attemptId, CancellationToken ct)
     {
         var result = await reports.GetResultAsync(attemptId, ct);
         return result is null ? NotFound() : Ok(result);
     }
-
-    [HttpPost("{id:guid}/review")]
-    public async Task<IActionResult> Review([FromRoute] Guid id,
-        [FromBody] ReviewReportRequest request, CancellationToken ct)
-        => Ok(new { reviewed = await reports.ReviewAsync(id, request, ct) });
 }
 
 [ApiController]

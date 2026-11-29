@@ -15,7 +15,7 @@ public sealed class ListEvidenceHandler(IAppDbContext db, ITenantContext current
 {
     public async Task<IReadOnlyList<EvidenceDto>> Handle(ListEvidence request, CancellationToken ct)
     {
-        await db.OwnedAsync(current, request.AttemptId, ct);
+        await db.OwnedAsync(current, request.AttemptId, ct, allowPrivileged: true);
         var q = db.Set<Domain.Entities.Evidence>().AsNoTracking().Where(e => e.AttemptId == request.AttemptId);
         if (request.Kind.HasValue) q = q.Where(e => e.Kind == request.Kind.Value);
         return await q.OrderBy(e => e.CapturedAt)
@@ -33,7 +33,7 @@ public sealed class GetEvidenceUrlHandler(IAppDbContext db, IObjectStorage stora
     {
         var evidence = await db.Set<Domain.Entities.Evidence>().FirstOrDefaultAsync(e => e.Id == request.EvidenceId, ct)
                        ?? throw new AppException("Evidence not found.", 404);
-        await db.OwnedAsync(current, evidence.AttemptId, ct);
+        await db.OwnedAsync(current, evidence.AttemptId, ct, allowPrivileged: true);
         return await storage.PresignDownloadAsync(evidence.StorageKey, TimeSpan.FromMinutes(30), ct);
     }
 }

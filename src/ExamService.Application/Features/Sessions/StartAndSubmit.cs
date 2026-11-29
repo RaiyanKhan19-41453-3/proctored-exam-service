@@ -36,8 +36,8 @@ public sealed class StartAttemptHandler(IAppDbContext db, ITenantContext current
             ?? throw new UnauthorizedAccessException("Invalid attempt token.");
         if (assignment.TokenExpiresAt <= DateTimeOffset.UtcNow)
             throw new UnauthorizedAccessException("Attempt token has expired.");
-        var privileged = current.Roles.Any(r => r is "Admin" or "Teacher" or "Examiner");
-        if (!privileged && current.UserId.HasValue && assignment.CandidateId != current.UserId.Value)
+        // Token binding holds for every caller, including examiners and admins.
+        if (current.UserId != assignment.CandidateId)
             throw new UnauthorizedAccessException("This attempt token belongs to a different candidate.");
         if (assignment.Status == AssignmentStatus.Revoked)
             throw new UnauthorizedAccessException("Assignment has been revoked.");
@@ -136,6 +136,9 @@ public sealed class SubmitAttemptHandler(IAppDbContext db, ITenantContext curren
 
         var exam = await db.Set<Exam>().FirstOrDefaultAsync(e => e.Id == attempt.ExamId, ct)
                    ?? throw new KeyNotFoundException("Exam not found.");
+        // Server-authoritative deadline: candidates cannot submit past their allotted time.
+        if (DateTimeOffset.UtcNow > attempt.StartedAt.AddMinutes(exam.DurationMinutes))
+            throw new InvalidOperationException("Time is up.");
         var questions = await db.Set<Question>().Where(q => q.ExamId == exam.Id)
             .Select(q => new { q.Id, q.Type, q.CorrectAnswerJson, q.Marks }).ToListAsync(ct);
         var answers = await db.Set<Answer>().Where(a => a.AttemptId == attempt.Id).ToListAsync(ct);

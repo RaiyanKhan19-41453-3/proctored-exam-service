@@ -108,6 +108,11 @@ public sealed class EvaluationReport : TenantEntity
 
 public sealed class OutboxMessage : Entity
 {
+    public OutboxMessage() { }
+
+    /// <summary>Deterministic id lets event publication be idempotent across retries and replicas.</summary>
+    public OutboxMessage(Guid id) => Id = id;
+
     public Guid? TenantId { get; set; }
     public string EventType { get; set; } = default!;
     public string PayloadJson { get; set; } = default!;

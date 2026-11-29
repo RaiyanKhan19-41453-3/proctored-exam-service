@@ -31,7 +31,7 @@ public interface IAttemptService
 
 public interface IReportService
 {
-    Task<Guid> GenerateAsync(Guid attemptId, CancellationToken ct = default);
+    Task<Guid> GenerateAsync(Guid attemptId, bool allowPrivileged = false, CancellationToken ct = default);
     Task<IReadOnlyList<ReportSummary>> ListAsync(Guid examId, CancellationToken ct = default);
     Task<ReportDetail?> GetAsync(Guid reportId, CancellationToken ct = default);
     Task<bool> ReviewAsync(Guid reportId, ReviewReportRequest request, CancellationToken ct = default);
@@ -64,7 +64,8 @@ public sealed class ExamService(ISender sender) : IExamService
     }
 }
 
-public sealed class AttemptService(ISender sender, IObjectStorage storage, ITenantContext tenant) : IAttemptService
+public sealed class AttemptService(ISender sender, IObjectStorage storage, ITenantContext tenant, IAppDbContext db)
+    : IAttemptService
 {
     public Task<Guid> StartAsync(Guid examId, AttemptTokenRequest r, CancellationToken ct)
         => sender.Send(new StartAttempt(examId, r.Token, r.IpAddress, r.ClientMode, r.AttestationJson), ct);
@@ -76,16 +77,25 @@ public sealed class AttemptService(ISender sender, IObjectStorage storage, ITena
         => sender.Send(new RecordProctorEvent(attemptId, r.Type, r.Severity, r.DetailJson, r.SnapshotKey), ct);
     public async Task<UploadUrlResponse> GetSnapshotUploadUrlAsync(Guid attemptId, UploadUrlRequest r, CancellationToken ct)
     {
-        var key = $"{tenant.TenantId:N}/attempts/{attemptId:N}/{Guid.NewGuid():N}-{r.FileName}";
+        await db.OwnedAsync(tenant, attemptId, ct);
+        var key = $"{tenant.TenantId:N}/attempts/{attemptId:N}/{Guid.NewGuid():N}-{SanitizeFileName(r.FileName)}";
         var url = await storage.PresignUploadAsync(key, r.ContentType, TimeSpan.FromMinutes(10), ct);
         return new UploadUrlResponse(url, key, DateTimeOffset.UtcNow.AddMinutes(10));
+    }
+
+    private static string SanitizeFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return "upload.bin";
+        var safe = new string(fileName.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_')
+            .Take(80).ToArray()).Trim('.', '-', '_');
+        return safe.Length == 0 ? "upload.bin" : safe;
     }
 }
 
 public sealed class ReportService(ISender sender) : IReportService
 {
-    public Task<Guid> GenerateAsync(Guid attemptId, CancellationToken ct)
-        => sender.Send(new GenerateReport(attemptId), ct);
+    public Task<Guid> GenerateAsync(Guid attemptId, bool allowPrivileged, CancellationToken ct)
+        => sender.Send(new GenerateReport(attemptId, allowPrivileged), ct);
     public async Task<IReadOnlyList<ReportSummary>> ListAsync(Guid examId, CancellationToken ct)
     {
         var rows = await sender.Send(new ListReports(examId), ct);

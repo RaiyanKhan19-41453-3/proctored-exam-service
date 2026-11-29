@@ -12,18 +12,20 @@ namespace ExamService.Application.Features.Reports;
 /// Bridges published results to the main platform's notification API via a configured webhook.
 /// The outbox makes delivery retryable; an empty webhook simply marks events processed.
 /// </summary>
-public sealed record DispatchResultNotifications() : IRequest<int>;
+public sealed record DispatchResultNotifications(Guid? TenantId = null) : IRequest<int>;
 
 public sealed class DispatchResultNotificationsHandler(
-    IAppDbContext db, IConfiguration configuration, HttpClient http, ILogger<DispatchResultNotificationsHandler> logger)
-    : IRequestHandler<DispatchResultNotifications, int>
+    IAppDbContext db, IConfiguration configuration, HttpClient http,
+    ILogger<DispatchResultNotificationsHandler> logger) : IRequestHandler<DispatchResultNotifications, int>
 {
     public async Task<int> Handle(DispatchResultNotifications request, CancellationToken ct)
     {
         var webhook = configuration["Notifications:Webhook"];
-        var pending = await db.Set<OutboxMessage>()
-            .Where(m => m.EventType == EventTypes.ResultsPublished && m.ProcessedAt == null && m.RetryCount < 5)
-            .Take(50).ToListAsync(ct);
+        var query = db.Set<OutboxMessage>()
+            .Where(m => m.EventType == EventTypes.ResultsPublished && m.ProcessedAt == null && m.RetryCount < 5);
+        if (request.TenantId.HasValue)
+            query = query.Where(m => (m.TenantId ?? Guid.Empty) == request.TenantId.Value);
+        var pending = await query.Take(50).ToListAsync(ct);
         foreach (var message in pending)
         {
             try

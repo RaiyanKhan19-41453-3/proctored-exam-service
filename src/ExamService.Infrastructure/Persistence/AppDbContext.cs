@@ -33,7 +33,7 @@ public sealed class AppDbContext : DbContext, IAppDbContext
         => await Assignments
             .Where(a => a.Id == assignmentId && a.TokenExpiresAt > now && a.Status != AssignmentStatus.Revoked)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(a => a.TokenExpiresAt, now)
+                .SetProperty(a => a.TokenExpiresAt, DateTimeOffset.MinValue)
                 .SetProperty(a => a.Status, AssignmentStatus.InProgress), ct) == 1;
 
     protected override void OnModelCreating(ModelBuilder b)

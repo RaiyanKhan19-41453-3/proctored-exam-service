@@ -15,6 +15,8 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
 {
     private async Task<string> AssignAsync(Guid examId, Guid candidateId)
     {
+        // Consent, verification and starting are all bound to the authenticated candidate.
+        Tenant.UserId = candidateId;
         var result = await Sender.Send(new CreateAssignment(examId, candidateId, "Jane", null, "photo-key"));
         await Sender.Send(new AcceptConsent(result.AssignmentId, true, "127.0.0.1"));
         var assignment = await Db.Assignments.SingleAsync(a => a.Id == result.AssignmentId);
@@ -87,7 +89,9 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
     public async Task CannotStartWithoutVerifiedIdentityAndConsent()
     {
         var (examId, _, _) = await BuildExamAsync();
-        var assignment = await Sender.Send(new CreateAssignment(examId, Guid.NewGuid(), "No Consent", null, null));
+        var candidateId = Guid.NewGuid();
+        var assignment = await Sender.Send(new CreateAssignment(examId, candidateId, "No Consent", null, null));
+        Tenant.UserId = candidateId;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Sender.Send(new StartAttempt(examId, assignment.AttemptToken)));
     }
@@ -131,6 +135,7 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
         var a2 = await Sender.Send(new StartAttempt(examId, await AssignAsync(examId, Guid.NewGuid())));
         foreach (var id in new[] { a1, a2 })
         {
+            Tenant.UserId = (await Db.Attempts.SingleAsync(a => a.Id == id)).CandidateId;
             await Sender.Send(new RecordAttemptContext(id, new AttemptContextInput(
                 "10.0.0.1", "UA", device, "US", "X")));
             await Sender.Send(new SaveAnswer(id, mcqId, "{\"value\":\"b\"}"));
@@ -173,6 +178,8 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
 
         Assert.Null(await Sender.Send(new GetMyResult(attemptId)));
         await Sender.Send(new PublishResults(examId));
+        var published = await Db.Reports.AsNoTracking().SingleAsync(r => r.AttemptId == attemptId);
+        Assert.NotNull(published.PublishedAt);
         var result = await Sender.Send(new GetMyResult(attemptId));
         Assert.NotNull(result);
         Assert.True(result.Published);
@@ -197,7 +204,9 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
         var question = await Sender.Send(new AddQuestion(examId, QuestionType.SingleChoice, "Q",
             "[]", "{\"value\":\"a\"}", 5m, 1));
         await Sender.Send(new PublishExam(examId));
-        var assignment = await Sender.Send(new CreateAssignment(examId, Guid.NewGuid(), "Browser", null, null));
+        var candidateId = Guid.NewGuid();
+        var assignment = await Sender.Send(new CreateAssignment(examId, candidateId, "Browser", null, null));
+        Tenant.UserId = candidateId;
         await Sender.Send(new AcceptConsent(assignment.AssignmentId, true, "127.0.0.1"));
         var id = await Sender.Send(new StartAttempt(examId, assignment.AttemptToken));
         Assert.NotEqual(Guid.Empty, id);
@@ -216,9 +225,9 @@ public class ExamFlowTests(DbFixture fixture) : ExamTestBase(fixture)
         Assert.Equal(ReviewDecision.Flagged, report.Decision);
 
         await Sender.Send(new PublishResults(examId));
-        Assert.Null((await Db.Reports.SingleAsync(r => r.Id == report.Id)).PublishedAt);
+        Assert.Null((await Db.Reports.AsNoTracking().SingleAsync(r => r.Id == report.Id)).PublishedAt);
         await Sender.Send(new PublishResults(examId, true));
-        Assert.NotNull((await Db.Reports.SingleAsync(r => r.Id == report.Id)).PublishedAt);
+        Assert.NotNull((await Db.Reports.AsNoTracking().SingleAsync(r => r.Id == report.Id)).PublishedAt);
     }
 
     [Fact]

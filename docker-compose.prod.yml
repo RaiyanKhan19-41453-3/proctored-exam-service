@@ -49,6 +49,7 @@ services:
       RateLimit__PerMinute: ${RATE_LIMIT_PER_MINUTE:-600}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
       Notifications__Webhook: ${RESULT_WEBHOOK:-}
+      Integration__ExamKey: ${INTEGRATION_EXAM_KEY:?INTEGRATION_EXAM_KEY must match the main platform}
       AI__Endpoint: ${AI_ENDPOINT:-}
       AI__ApiKey: ${AI_API_KEY:-}
       AI__Model: ${AI_MODEL:-local-heuristic}

@@ -10,16 +10,19 @@ namespace ExamService.Application.Features.Reports;
 /// Generates one consolidated report per candidate: objective marks, AI-evaluated subjective
 /// marks, integrity score and a recommended decision. The examiner reviews exceptions only.
 /// </summary>
-public sealed record GenerateReport(Guid AttemptId) : IRequest<Guid>, IRequiresTenant;
+public sealed record GenerateReport(Guid AttemptId, bool AllowPrivileged = false) : IRequest<Guid>, IRequiresTenant;
 
 public sealed class GenerateReportHandler(IAppDbContext db, ITenantContext current, IAiEvaluator ai)
     : IRequestHandler<GenerateReport, Guid>
 {
     public async Task<Guid> Handle(GenerateReport request, CancellationToken ct)
     {
-        await db.OwnedAsync(current, request.AttemptId, ct);
+        await db.OwnedAsync(current, request.AttemptId, ct, request.AllowPrivileged);
         var attempt = await db.Set<ExamAttempt>().FirstOrDefaultAsync(a => a.Id == request.AttemptId, ct)
                       ?? throw new KeyNotFoundException("Attempt not found.");
+        if (attempt.SubmittedAt is null ||
+            attempt.Status is not (AttemptStatus.Submitted or AttemptStatus.UnderReview))
+            throw new AppException("A report can only be generated for a submitted attempt.", 409);
         var exam = await db.Set<Exam>().FirstOrDefaultAsync(e => e.Id == attempt.ExamId, ct)
                    ?? throw new KeyNotFoundException("Exam not found.");
         var answers = await db.Set<Answer>().Where(a => a.AttemptId == attempt.Id).ToListAsync(ct);
@@ -59,6 +62,8 @@ public sealed class GenerateReportHandler(IAppDbContext db, ITenantContext curre
             .Sum(q => q.Marks);
 
         var report = await db.Set<EvaluationReport>().FirstOrDefaultAsync(r => r.AttemptId == attempt.Id, ct);
+        if (report is not null && (report.PublishedAt.HasValue || report.ReviewedAt.HasValue))
+            throw new AppException("Report has already been reviewed or published.", 409);
         if (report is null)
         {
             report = new EvaluationReport
@@ -119,10 +124,13 @@ public sealed class ReviewReportHandler(IAppDbContext db, ITenantContext current
     public async Task<bool> Handle(ReviewReport request, CancellationToken ct)
     {
         var report = await db.Set<EvaluationReport>().FirstOrDefaultAsync(r => r.Id == request.ReportId, ct)
-                     ?? throw new KeyNotFoundException("Report not found.");
+                     ?? throw new AppException("Report not found.", 404);
+        if (!Enum.IsDefined(request.Decision)) throw new AppException("Invalid review decision.");
+        if (report.PublishedAt.HasValue)
+            throw new AppException("Published reports cannot be changed.", 409);
         report.Decision = request.Decision;
         report.ReviewerNotes = request.Notes;
-        report.ReviewedBy = request.Reviewer ?? current.UserId;
+        report.ReviewedBy = current.UserId;
         report.ReviewedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         return true;

@@ -68,6 +68,7 @@ services:
       RateLimit__PerMinute: ${RATE_LIMIT_PER_MINUTE:-600}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
       Notifications__Webhook: ${RESULT_WEBHOOK:-}
+      Integration__ExamKey: ${INTEGRATION_EXAM_KEY:-dev-integration-key}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports: ["${API_PORT:-18090}:8080"]
